@@ -104,7 +104,8 @@ class LayoutTest {
         for (id in 0 until PLAYER_COUNT) {
             val value = l.valueArea(id); val header = l.headerArea(id); val number = l.numberArea(id)
             assertEquals(value.width, header.width)
-            assertEquals(value.height, header.height + number.height)
+            // 数値表示は中央側でラウンド表示の半分だけ縮む
+            assertEquals(value.height, header.height + number.height + l.roundArea().height / 2)
             assertEquals(value.width, number.width)
             assertFalse(header.overlaps(number))
             assertFalse(l.labelArea(id).overlaps(l.resetButton(id)))

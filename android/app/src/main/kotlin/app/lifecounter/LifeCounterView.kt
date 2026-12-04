@@ -14,7 +14,9 @@ import android.view.View
 import life.application.LifeAction
 import life.application.LifeCommand
 import life.application.LifeEngine
+import life.application.RoundAction
 import life.domain.PLAYER_COUNT
+import life.domain.isHighlightedRound
 import life.ui.LayoutConfig
 import life.ui.Orientation
 import life.ui.Palette
@@ -46,10 +48,14 @@ class LifeCounterView(context: Context) : View(context) {
 
     private val valueFace = Typeface.create(Typeface.DEFAULT, 600, false)
     private val labelFace = Typeface.create(Typeface.DEFAULT, 700, false)
+    private val roundHighlightFace = Typeface.create(Typeface.DEFAULT, 900, false)
 
     // 押した瞬間の光り。短時間で消える。
     private var flash: LifeCommand? = null
     private var flashStartMs = 0L
+    private var roundFlash: RoundAction? = null
+    private var roundFlashStartMs = 0L
+    private val roundPill = RectF()
 
     private val expireRunnable = Runnable { expirePending() }
 
@@ -81,7 +87,17 @@ class LifeCounterView(context: Context) : View(context) {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 val index = event.actionIndex
-                val command = l.hitTest(Point(event.getX(index).toInt(), event.getY(index).toInt())) ?: return true
+                val point = Point(event.getX(index).toInt(), event.getY(index).toInt())
+                // 中央のラウンド。卓全体の操作なので、プレイヤーのリセット待機には影響させない。
+                val roundAction = l.roundHitTest(point)
+                if (roundAction != null) {
+                    engine.applyRound(roundAction)
+                    roundFlash = roundAction
+                    roundFlashStartMs = SystemClock.uptimeMillis()
+                    invalidate()
+                    return true
+                }
+                val command = l.hitTest(point) ?: return true
                 val confirmed = tapInput.pointerDown(event.getPointerId(index), command, event.eventTime)
                 if (confirmed != null) engine.apply(confirmed)
                 flash = command
@@ -129,7 +145,9 @@ class LifeCounterView(context: Context) : View(context) {
         val now = SystemClock.uptimeMillis()
         confirmation.tick(now)  // 描画が期限切れの待機色を出さないようにする
         for (id in 0 until PLAYER_COUNT) drawPlayer(canvas, l, id, values[id], now)
-        if (flash != null && now - flashStartMs < FLASH_MS) postInvalidateOnAnimation()
+        drawRound(canvas, l, engine.round(), now)
+        if ((flash != null && now - flashStartMs < FLASH_MS) ||
+            (roundFlash != null && now - roundFlashStartMs < FLASH_MS)) postInvalidateOnAnimation()
     }
 
     // 押した直後 1.0 → 0.0。対象の操作でなければ 0。
@@ -153,6 +171,42 @@ class LifeCounterView(context: Context) : View(context) {
         drawReset(canvas, l.resetButton(id), upsideDown, confirmation.isPending(id), flashLevel(id, LifeAction.Reset, now))
         drawText(canvas, l.labelArea(id), "P${id + 1}", upsideDown, labelFace, 0.40f, 0.8f, 0.70f, 0.08f)
         drawText(canvas, l.numberArea(id), value.toString(), upsideDown, valueFace, 0.86f, 1f, 0.92f, 0f)
+    }
+
+    private fun roundFlashLevel(action: RoundAction, now: Long): Float {
+        if (roundFlash != action) return 0f
+        return (1f - (now - roundFlashStartMs).toFloat() / FLASH_MS).coerceIn(0f, 1f)
+    }
+
+    // 画面中央のラウンド表示。4枚のカードの角に重なる暗いピルに [− ROUND n +] を置く。
+    // 文字は上半分を180°回転、下半分を正立で2つ描き、対面の両側から読めるようにする。
+    private fun drawRound(canvas: Canvas, l: QuadLayout, round: Int, now: Long) {
+        val r = l.roundArea()
+        if (r.width <= 0 || r.height <= 0) return
+        roundPill.set(r.x.toFloat(), r.y.toFloat(), r.right.toFloat(), r.bottom.toFloat())
+        val radius = roundPill.height() / 2f
+
+        paint.reset(); paint.isAntiAlias = true
+        paint.color = argb(palette.background, 0.92f)
+        canvas.drawRoundRect(roundPill, radius, radius, paint)
+        paint.color = argb(0xFFFFFF, 0.35f)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 2f * dp
+        canvas.drawRoundRect(roundPill, radius, radius, paint)
+
+        drawStepButton(canvas, l.roundDecrementButton(), plus = false, roundFlashLevel(RoundAction.Decrement, now))
+        drawStepButton(canvas, l.roundIncrementButton(), plus = true, roundFlashLevel(RoundAction.Increment, now))
+
+        val v = l.roundValueArea()
+        val upperHeight = v.height / 2
+        val text = "ROUND $round"
+        // 6ラウンド目以降は太字・強調色にする。
+        val highlighted = isHighlightedRound(round)
+        val face = if (highlighted) roundHighlightFace else labelFace
+        val color = if (highlighted) palette.roundHighlight else palette.text
+        drawText(canvas, Rect(v.x, v.y, v.width, upperHeight), text, true, face, 0.62f, 1f, 0.90f, 0.04f, color)
+        drawText(canvas, Rect(v.x, v.y + upperHeight, v.width, v.height - upperHeight), text, false,
+            face, 0.62f, 1f, 0.90f, 0.04f, color)
     }
 
     // ± は円形ボタン。記号は線で描くので回転しても崩れない。
@@ -223,13 +277,14 @@ class LifeCounterView(context: Context) : View(context) {
     private fun drawText(
         canvas: Canvas, r: Rect, s: String, upsideDown: Boolean, face: Typeface,
         heightRatio: Float, alpha: Float, widthRatio: Float, letterSpacing: Float,
+        color: Int = palette.text,
     ) {
         if (r.width <= 0 || r.height <= 0) return
         paint.reset(); paint.isAntiAlias = true
         paint.typeface = face
         paint.textAlign = Paint.Align.CENTER
         paint.letterSpacing = letterSpacing
-        paint.color = argb(palette.text, alpha)
+        paint.color = argb(color, alpha)
         paint.textSize = 100f
         val fitWidth = r.width * widthRatio / paint.measureText(s) * 100f
         paint.textSize = minOf(r.height * heightRatio, fitWidth)
