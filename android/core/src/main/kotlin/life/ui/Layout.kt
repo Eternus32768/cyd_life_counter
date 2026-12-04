@@ -2,11 +2,13 @@ package life.ui
 
 import life.application.LifeAction
 import life.application.LifeCommand
+import life.application.RoundAction
 import life.domain.LifeState
 import life.domain.PLAYER_COUNT
 
 // 2×2の論理レイアウトと操作対象判定。画面寸法は注入する。
 // プレイヤー配置: 0=左上(P1) 1=右上(P2) 2=左下(P3) 3=右下(P4)
+// 画面中央（4枚の角が集まる所）に卓全体のラウンド表示 [− ROUND n +] を重ねる。
 
 private fun clampInt(value: Int, low: Int, high: Int): Int = when {
     high < low -> low
@@ -22,6 +24,8 @@ data class LayoutConfig(
     val headerHeight: Int,     // 画面外周側の帯（ラベルとリセットを並べる）の高さ
     val resetWidth: Int,       // 帯の中でリセットが占める幅
     val resetGap: Int,         // 画面中央側に空ける間隔（隣のプレイヤーのリセットとの誤タップ防止）
+    val roundWidth: Int = 0,   // 中央のラウンド表示の幅（0なら表示しない）
+    val roundHeight: Int = 0,  // 同・高さ。この分だけ各プレイヤーの数値表示が中央側で縮む
 ) {
     companion object {
         // 画面寸法から比率で各寸法を決める。極小画面でも帯が領域を食い潰さないよう制限する。
@@ -36,6 +40,8 @@ data class LayoutConfig(
                 headerHeight = clampInt(panelHeight * 26 / 100, 1, panelHeight - 1),
                 resetWidth = clampInt(shorterSide * 30 / 100, 1, shorterSide - 1),
                 resetGap = clampInt(shorterSide / 30, 0, shorterSide / 4),
+                roundWidth = screenWidth * 36 / 100,
+                roundHeight = screenHeight * 13 / 100,
             )
         }
     }
@@ -130,13 +136,70 @@ class QuadLayout(val config: LayoutConfig) {
         return Rect(x, header.y, maxOf(width, 1), header.height)
     }
 
-    // 現在値。他のどの操作領域とも重ならない。
+    // 現在値。他のどの操作領域とも、中央のラウンド表示とも重ならない。
     fun numberArea(playerId: Int): Rect {
         val value = valueArea(playerId)
         if (value.width == 0) return Rect.EMPTY
         val header = headerArea(playerId)
-        val y = if (isBottomRow(playerId)) value.y else value.y + header.height
-        return Rect(value.x, y, value.width, value.height - header.height)
+        val inset = roundHalfHeight()
+        val y = if (isBottomRow(playerId)) value.y + inset else value.y + header.height
+        return Rect(value.x, y, value.width, value.height - header.height - inset)
+    }
+
+    // ラウンド表示の上下の半分の高さ。上下どちらの数値表示も1px以上残るよう制限する。
+    private fun roundHalfHeight(): Int {
+        val top = valueArea(0).height - headerArea(0).height
+        val bottom = valueArea(2).height - headerArea(2).height
+        return clampInt((config.roundHeight + 1) / 2, 0, minOf(top, bottom) - 1)
+    }
+
+    // 横方向の半分の幅。左右の ± 帯に届かないよう制限する。
+    private fun roundHalfWidth(): Int {
+        val center = config.screenWidth / 2
+        val leftLimit = center - valueArea(0).x
+        val rightLimit = valueArea(1).right - center
+        return clampInt(config.roundWidth / 2, 0, minOf(leftLimit, rightLimit))
+    }
+
+    // 画面中央のラウンド表示全体。数値表示（操作対象外）の内側の角だけを占め、± やリセットには掛からない。
+    fun roundArea(): Rect {
+        val halfW = roundHalfWidth()
+        val halfH = roundHalfHeight()
+        if (halfW == 0 || halfH == 0) return Rect.EMPTY
+        return Rect(config.screenWidth / 2 - halfW, config.screenHeight / 2 - halfH, halfW * 2, halfH * 2)
+    }
+
+    // 左端が −、右端が +（下段の視点）。記号は 180° 回しても同じ形なので上段からも読める。
+    private fun roundButtonWidth(): Int {
+        val r = roundArea()
+        return if (r.width == 0) 0 else clampInt(r.height, 1, r.width / 3)
+    }
+
+    fun roundDecrementButton(): Rect {
+        val r = roundArea()
+        return if (r.width == 0) Rect.EMPTY else Rect(r.x, r.y, roundButtonWidth(), r.height)
+    }
+
+    fun roundIncrementButton(): Rect {
+        val r = roundArea()
+        if (r.width == 0) return Rect.EMPTY
+        val w = roundButtonWidth()
+        return Rect(r.right - w, r.y, w, r.height)
+    }
+
+    // ± に挟まれた表示部。タップしても何も起きない。
+    fun roundValueArea(): Rect {
+        val r = roundArea()
+        if (r.width == 0) return Rect.EMPTY
+        val w = roundButtonWidth()
+        return Rect(r.x + w, r.y, r.width - 2 * w, r.height)
+    }
+
+    // ラウンドの ± に当たったときだけ返す。
+    fun roundHitTest(point: Point): RoundAction? = when {
+        roundDecrementButton().contains(point) -> RoundAction.Decrement
+        roundIncrementButton().contains(point) -> RoundAction.Increment
+        else -> null
     }
 
     // 画面内のどの操作にも当たらない場合は null。
@@ -144,6 +207,7 @@ class QuadLayout(val config: LayoutConfig) {
         if (point.x < 0 || point.y < 0 || point.x >= config.screenWidth || point.y >= config.screenHeight) {
             return null
         }
+        if (roundArea().contains(point)) return null  // ラウンド表示の上はプレイヤー操作にしない（roundHitTest で扱う）
         for (id in 0 until PLAYER_COUNT) {
             if (!panel(id).contains(point)) continue
             return when {
