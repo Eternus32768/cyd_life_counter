@@ -7,6 +7,7 @@ import life.application.RoundAction
 import life.domain.INITIAL_ROUND
 import life.domain.PLAYER_COUNT
 import life.domain.RoundState
+import life.domain.isHighlightedRound
 import life.ui.LayoutConfig
 import life.ui.Point
 import life.ui.QuadLayout
@@ -37,6 +38,11 @@ class RoundTest {
         assertEquals(3, e.round())
         assertTrue(e.applyRound(RoundAction.Decrement))
         assertEquals(2, e.round())
+    }
+
+    @Test fun round_is_highlighted_from_six() {
+        for (r in 1..5) assertFalse(isHighlightedRound(r))
+        for (r in listOf(6, 7, 99, Int.MAX_VALUE)) assertTrue(isHighlightedRound(r))
     }
 
     @Test fun round_saturates_at_int_max() {

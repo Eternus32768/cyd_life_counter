@@ -16,6 +16,7 @@ import life.application.LifeCommand
 import life.application.LifeEngine
 import life.application.RoundAction
 import life.domain.PLAYER_COUNT
+import life.domain.isHighlightedRound
 import life.ui.LayoutConfig
 import life.ui.Orientation
 import life.ui.Palette
@@ -47,6 +48,7 @@ class LifeCounterView(context: Context) : View(context) {
 
     private val valueFace = Typeface.create(Typeface.DEFAULT, 600, false)
     private val labelFace = Typeface.create(Typeface.DEFAULT, 700, false)
+    private val roundHighlightFace = Typeface.create(Typeface.DEFAULT, 900, false)
 
     // 押した瞬間の光り。短時間で消える。
     private var flash: LifeCommand? = null
@@ -198,9 +200,13 @@ class LifeCounterView(context: Context) : View(context) {
         val v = l.roundValueArea()
         val upperHeight = v.height / 2
         val text = "ROUND $round"
-        drawText(canvas, Rect(v.x, v.y, v.width, upperHeight), text, true, labelFace, 0.62f, 1f, 0.90f, 0.04f)
+        // 6ラウンド目以降は太字・強調色にする。
+        val highlighted = isHighlightedRound(round)
+        val face = if (highlighted) roundHighlightFace else labelFace
+        val color = if (highlighted) palette.roundHighlight else palette.text
+        drawText(canvas, Rect(v.x, v.y, v.width, upperHeight), text, true, face, 0.62f, 1f, 0.90f, 0.04f, color)
         drawText(canvas, Rect(v.x, v.y + upperHeight, v.width, v.height - upperHeight), text, false,
-            labelFace, 0.62f, 1f, 0.90f, 0.04f)
+            face, 0.62f, 1f, 0.90f, 0.04f, color)
     }
 
     // ± は円形ボタン。記号は線で描くので回転しても崩れない。
@@ -271,13 +277,14 @@ class LifeCounterView(context: Context) : View(context) {
     private fun drawText(
         canvas: Canvas, r: Rect, s: String, upsideDown: Boolean, face: Typeface,
         heightRatio: Float, alpha: Float, widthRatio: Float, letterSpacing: Float,
+        color: Int = palette.text,
     ) {
         if (r.width <= 0 || r.height <= 0) return
         paint.reset(); paint.isAntiAlias = true
         paint.typeface = face
         paint.textAlign = Paint.Align.CENTER
         paint.letterSpacing = letterSpacing
-        paint.color = argb(palette.text, alpha)
+        paint.color = argb(color, alpha)
         paint.textSize = 100f
         val fitWidth = r.width * widthRatio / paint.measureText(s) * 100f
         paint.textSize = minOf(r.height * heightRatio, fitWidth)

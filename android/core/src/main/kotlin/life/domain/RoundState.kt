@@ -5,6 +5,11 @@ package life.domain
 const val INITIAL_ROUND: Int = 1
 const val MIN_ROUND: Int = 1
 
+// このラウンド以降は表示を強調する（太字・色を変える）。2026-12-04 人間の指示。
+const val HIGHLIGHT_ROUND_FROM: Int = 6
+
+fun isHighlightedRound(round: Int): Boolean = round >= HIGHLIGHT_ROUND_FROM
+
 class RoundState(initialRound: Int = INITIAL_ROUND) {
     var value: Int = maxOf(initialRound, MIN_ROUND)
         private set

@@ -50,4 +50,4 @@
   - 2026-11-02 実機(iPlay 70 mini Ultra, Android 14, 2560×1600)に無線デバッグでインストール済み。`adb input tap` で ±・リセット2回タップ・領域独立を確認。
     **残り**: 実機タブレット（最小幅600dp以上）の Android 16 での向き固定（Pixel 9 Pro XL の疑似検証は済）、署名付きリリース APK・配布（必要になったら）
 - [x] Codex レビュー（`prompts/CODEX_REVIEW.md`）— 2026-11-02、`docs/REVIEW_LOG.md`。AR01/AR02/AN01/AN02 を反映。AJ01（独立待機）・AJ02（離してから2回目）は承認のうえ実装（core 51件成功）。`SPEC.md` に Android版の差分を追記
-- [ ] 中央ラウンド表示（2026-12-04）: core 実装と JUnit（60件成功）。**残り**: `:app:assembleDebug` / `lintDebug`（クラウド環境は Google Maven に届かず未実施）、実機確認、Codex レビュー
+- [ ] 中央ラウンド表示（2026-12-04）: core 実装と JUnit（61件成功）。T60Mini_ROW で実機確認済み。6ラウンド以降の強調表示を追加。**残り**: 強調表示の実機確認、Codex レビュー
