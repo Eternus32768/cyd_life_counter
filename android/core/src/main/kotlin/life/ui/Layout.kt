@@ -26,6 +26,8 @@ data class LayoutConfig(
     val resetGap: Int,         // 画面中央側に空ける間隔（隣のプレイヤーのリセットとの誤タップ防止）
     val roundWidth: Int = 0,   // 中央のラウンド表示の幅（0なら表示しない）
     val roundHeight: Int = 0,  // 同・高さ。この分だけ各プレイヤーの数値表示が中央側で縮む
+    val deckRowHeight: Int = 0, // 帯の内側に並べる山札の操作の行（−3 −4 −5 戻す）の高さ。0なら置かない
+    val settingsSize: Int = 0,  // ラウンド表示の下に置く「設定へ」ボタンの直径。0なら置かない
 ) {
     companion object {
         // 画面寸法から比率で各寸法を決める。極小画面でも帯が領域を食い潰さないよう制限する。
@@ -42,6 +44,8 @@ data class LayoutConfig(
                 resetGap = clampInt(shorterSide / 30, 0, shorterSide / 4),
                 roundWidth = screenWidth * 36 / 100,
                 roundHeight = screenHeight * 13 / 100,
+                deckRowHeight = panelHeight * 22 / 100,
+                settingsSize = screenHeight * 9 / 100,
             )
         }
     }
@@ -136,22 +140,70 @@ class QuadLayout(val config: LayoutConfig) {
         return Rect(x, header.y, maxOf(width, 1), header.height)
     }
 
+    // 帯のすぐ内側（画面中央寄り）の山札の操作の行。本人の視点で左から [−3][−4][−5][戻す]。
+    // 残枚数はライフの数値表示に「ライフ / 残枚数」で並べる（2026-12-20 人間の指示）。
+    // deckRowHeight が 0 なら高さ0（置かない）。数値表示が1px以上残るよう制限する。
+    fun deckRow(playerId: Int): Rect {
+        val header = headerArea(playerId)
+        if (header.width == 0 || config.deckRowHeight <= 0) return Rect(header.x, header.y, header.width, 0)
+        val value = valueArea(playerId)
+        val height = clampInt(config.deckRowHeight, 0, value.height - header.height - 1)
+        val y = if (isBottomRow(playerId)) header.y - height else header.bottom
+        return Rect(value.x, y, value.width, height)
+    }
+
+    // 行の中の区画。本人の視点で左から等幅で並べ、180°回転の領域では画面上の左右を逆にする。
+    // 端数は最後（戻す）が受け持つ。
+    private fun deckSlot(playerId: Int, slot: Int): Rect {
+        val row = deckRow(playerId)
+        if (row.width == 0 || row.height == 0) return Rect.EMPTY
+        val unit = row.width / DECK_BUTTONS.size
+        val offset = unit * slot
+        val width = if (slot == DECK_BUTTONS.size - 1) row.width - offset else unit
+        if (width <= 0) return Rect.EMPTY
+        val x = if (orientationOf(playerId) == Orientation.UpsideDown) row.right - offset - width else row.x + offset
+        return Rect(x, row.y, width, row.height)
+    }
+
+    // 山札の操作ボタン（DeckRemove3/4/5・DeckUndo）。それ以外の操作では EMPTY。
+    fun deckButton(playerId: Int, action: LifeAction): Rect {
+        val index = DECK_BUTTONS.indexOf(action)
+        return if (index < 0) Rect.EMPTY else deckSlot(playerId, index)
+    }
+
     // 現在値。他のどの操作領域とも、中央のラウンド表示とも重ならない。
     fun numberArea(playerId: Int): Rect {
         val value = valueArea(playerId)
         if (value.width == 0) return Rect.EMPTY
-        val header = headerArea(playerId)
+        val outer = headerArea(playerId).height + deckRow(playerId).height
         val inset = roundHalfHeight()
-        val y = if (isBottomRow(playerId)) value.y + inset else value.y + header.height
-        return Rect(value.x, y, value.width, value.height - header.height - inset)
+        val y = if (isBottomRow(playerId)) value.y + inset else value.y + outer
+        return Rect(value.x, y, value.width, value.height - outer - inset)
     }
 
     // ラウンド表示の上下の半分の高さ。上下どちらの数値表示も1px以上残るよう制限する。
     private fun roundHalfHeight(): Int {
-        val top = valueArea(0).height - headerArea(0).height
-        val bottom = valueArea(2).height - headerArea(2).height
+        val top = valueArea(0).height - headerArea(0).height - deckRow(0).height
+        val bottom = valueArea(2).height - headerArea(2).height - deckRow(2).height
         return clampInt((config.roundHeight + 1) / 2, 0, minOf(top, bottom) - 1)
     }
+
+    // 「設定へ」ボタン。ラウンド表示のすぐ下（下段2人の数値表示の内側の角）に置く。
+    // 数値表示は操作対象外なので、ここに置いても他の操作とは重ならない。置けないときは EMPTY。
+    fun settingsButton(): Rect {
+        if (config.settingsSize <= 0) return Rect.EMPTY
+        val round = roundArea()
+        val gap = config.settingsSize / 6
+        val top = if (round.height == 0) config.screenHeight / 2 + gap else round.bottom + gap
+        val center = config.screenWidth / 2
+        val maxHeight = numberArea(2).bottom - top
+        val maxHalfWidth = minOf(center - valueArea(2).x, valueArea(3).right - center)
+        val size = minOf(config.settingsSize, maxHeight, maxHalfWidth * 2)
+        if (size <= 0) return Rect.EMPTY
+        return Rect(center - size / 2, top, size, size)
+    }
+
+    fun settingsHitTest(point: Point): Boolean = settingsButton().contains(point)
 
     // 横方向の半分の幅。左右の ± 帯に届かないよう制限する。
     private fun roundHalfWidth(): Int {
@@ -208,15 +260,22 @@ class QuadLayout(val config: LayoutConfig) {
             return null
         }
         if (roundArea().contains(point)) return null  // ラウンド表示の上はプレイヤー操作にしない（roundHitTest で扱う）
+        if (settingsButton().contains(point)) return null  // 「設定へ」は settingsHitTest で扱う
         for (id in 0 until PLAYER_COUNT) {
             if (!panel(id).contains(point)) continue
             return when {
                 resetButton(id).contains(point) -> LifeCommand(id, LifeAction.Reset)
                 incrementButton(id).contains(point) -> LifeCommand(id, LifeAction.Increment)
                 decrementButton(id).contains(point) -> LifeCommand(id, LifeAction.Decrement)
-                else -> null  // 領域内だが操作対象外（数値表示部・ラベル）
+                else -> DECK_BUTTONS.firstOrNull { deckButton(id, it).contains(point) }?.let { LifeCommand(id, it) }
+                // 見つからなければ領域内だが操作対象外（数値表示部・ラベル）
             }
         }
         return null
+    }
+
+    companion object {
+        // 本人の視点で左から並ぶ順。
+        val DECK_BUTTONS = listOf(LifeAction.DeckRemove3, LifeAction.DeckRemove4, LifeAction.DeckRemove5, LifeAction.DeckUndo)
     }
 }

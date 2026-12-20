@@ -24,6 +24,10 @@ class LayoutTest {
 
     private fun center(r: Rect) = Point(r.x + r.width / 2, r.y + r.height / 2)
 
+    private fun allButtons(l: QuadLayout, id: Int): List<Rect> =
+        listOf(l.incrementButton(id), l.decrementButton(id), l.resetButton(id)) +
+            QuadLayout.DECK_BUTTONS.map { l.deckButton(id, it) }
+
     @Test fun panels_tile_the_screen_without_gap_or_overlap() = forEachSize { l, w, h ->
         var covered = 0
         for (y in 0 until h) for (x in 0 until w) {
@@ -105,7 +109,7 @@ class LayoutTest {
             val value = l.valueArea(id); val header = l.headerArea(id); val number = l.numberArea(id)
             assertEquals(value.width, header.width)
             // 数値表示は中央側でラウンド表示の半分だけ縮む
-            assertEquals(value.height, header.height + number.height + l.roundArea().height / 2)
+            assertEquals(value.height, header.height + l.deckRow(id).height + number.height + l.roundArea().height / 2)
             assertEquals(value.width, number.width)
             assertFalse(header.overlaps(number))
             assertFalse(l.labelArea(id).overlaps(l.resetButton(id)))
@@ -119,7 +123,60 @@ class LayoutTest {
             val n = l.numberArea(id)
             assertFalse(n.overlaps(l.incrementButton(other)))
             assertFalse(n.overlaps(l.decrementButton(other)))
-            assertFalse(n.overlaps(l.resetButton(other)))
+            for (b in allButtons(l, other)) assertFalse(n.overlaps(b))
+        }
+    }
+
+    // --- 山札の行（2026-12-20） ---
+
+    @Test fun deck_row_sits_just_inside_the_header() = forEachSize { l, _, _ ->
+        for (id in 0 until PLAYER_COUNT) {
+            val header = l.headerArea(id); val row = l.deckRow(id); val value = l.valueArea(id)
+            assertTrue(row.height > 0)
+            assertEquals(value.x, row.x); assertEquals(value.width, row.width)
+            if (id / 2 == 1) assertEquals(header.y, row.bottom) else assertEquals(header.bottom, row.y)
+        }
+    }
+
+    @Test fun deck_row_is_filled_by_four_buttons_in_player_order() = forEachSize { l, _, _ ->
+        for (id in 0 until PLAYER_COUNT) {
+            val row = l.deckRow(id)
+            val slots = QuadLayout.DECK_BUTTONS.map { l.deckButton(id, it) }
+            assertEquals(row.width, slots.sumOf { it.width })
+            for (s in slots) { assertEquals(row.y, s.y); assertEquals(row.height, s.height) }
+            for (i in slots.indices) for (j in i + 1 until slots.size) assertFalse(slots[i].overlaps(slots[j]))
+            // 本人の視点で左から −3, −4, −5, 戻す。180°回転の領域では画面上で右から並ぶ。
+            val xs = slots.map { it.x }
+            if (l.orientationOf(id) == Orientation.UpsideDown) assertEquals(xs.sortedDescending(), xs)
+            else assertEquals(xs.sorted(), xs)
+        }
+    }
+
+    @Test fun deck_buttons_hit_their_own_action() = forEachSize { l, _, _ ->
+        for (id in 0 until PLAYER_COUNT) {
+            for (action in QuadLayout.DECK_BUTTONS) {
+                val hit = assertNotNull(l.hitTest(center(l.deckButton(id, action))))
+                assertEquals(id, hit.playerId); assertEquals(action, hit.action)
+            }
+        }
+    }
+
+    @Test fun deck_button_for_non_deck_action_is_empty() {
+        val l = layoutOf(1920, 1200)
+        assertEquals(0, l.deckButton(0, LifeAction.Increment).width)
+        assertEquals(0, l.deckButton(-1, LifeAction.DeckRemove3).width)
+    }
+
+    @Test fun settings_button_is_below_the_round_and_inert_for_players() = forEachSize { l, w, _ ->
+        val s = l.settingsButton(); val round = l.roundArea()
+        assertTrue(s.width > 0 && s.height > 0)
+        assertTrue(s.y > round.bottom)
+        assertEquals(w / 2, s.x + s.width / 2, "画面の左右中央")
+        assertTrue(l.settingsHitTest(center(s)))
+        assertNull(l.hitTest(center(s)))
+        assertNull(l.roundHitTest(center(s)))
+        for (id in 0 until PLAYER_COUNT) {
+            for (b in allButtons(l, id)) assertFalse(s.overlaps(b))
         }
     }
 
@@ -163,13 +220,15 @@ class LayoutTest {
                 LifeAction.Increment -> l.incrementButton(hit.playerId)
                 LifeAction.Decrement -> l.decrementButton(hit.playerId)
                 LifeAction.Reset -> l.resetButton(hit.playerId)
+                else -> l.deckButton(hit.playerId, hit.action)
             }
             assertTrue(rect.contains(p))
         }
     }
 
     @Test fun buttons_of_different_players_never_overlap() = forEachSize { l, _, _ ->
-        val rects = (0 until PLAYER_COUNT).flatMap { listOf(l.incrementButton(it), l.decrementButton(it), l.resetButton(it)) }
+        val rects = (0 until PLAYER_COUNT).flatMap { allButtons(l, it) } +
+            listOf(l.roundIncrementButton(), l.roundDecrementButton(), l.settingsButton())
         for (i in rects.indices) for (j in i + 1 until rects.size) assertFalse(rects[i].overlaps(rects[j]))
     }
 
@@ -179,8 +238,7 @@ class LayoutTest {
             for (id in 0 until PLAYER_COUNT) {
                 val panel = l.panel(id)
                 assertTrue(panel.width > 0 && panel.height > 0)
-                for (r in listOf(l.incrementButton(id), l.decrementButton(id), l.resetButton(id),
-                    l.numberArea(id), l.labelArea(id))) {
+                for (r in allButtons(l, id) + listOf(l.numberArea(id), l.labelArea(id))) {
                     assertTrue(r.width > 0 && r.height > 0)
                     assertTrue(r.x >= panel.x && r.right <= panel.right)
                     assertTrue(r.y >= panel.y && r.bottom <= panel.bottom)

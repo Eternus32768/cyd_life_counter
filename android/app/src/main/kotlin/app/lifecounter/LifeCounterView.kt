@@ -16,6 +16,9 @@ import life.application.LifeCommand
 import life.application.LifeEngine
 import life.application.RoundAction
 import life.domain.PLAYER_COUNT
+import life.domain.DEFAULT_DECK_SIZE
+import life.domain.DeckLevel
+import life.domain.deckLevel
 import life.domain.isHighlightedRound
 import life.ui.LayoutConfig
 import life.ui.Orientation
@@ -29,10 +32,11 @@ import life.ui.TapInput
 // 4人用ライフカウンターの画面。状態は LifeEngine、判定は QuadLayout / ResetConfirmation に任せ、
 // ここは「描く」と「指の位置をコマンドへ渡す」だけを行う。
 // 判定領域（QuadLayout）は隙間なく並べ、見た目だけカード状に余白と角丸を付ける。
-class LifeCounterView(context: Context) : View(context) {
-    private val engine = LifeEngine()
-    private val confirmation = ResetConfirmation()
-    private val tapInput = TapInput(confirmation)
+// onOpenSettings: 中央の「設定へ」ボタンが押されたとき（画面の切り替えは Activity が行う）。
+class LifeCounterView(context: Context, private val onOpenSettings: () -> Unit) : View(context) {
+    private val engine = LifeEngine(deckSize = DEFAULT_DECK_SIZE)
+    private var confirmation = ResetConfirmation()
+    private var tapInput = TapInput(confirmation)
     private val palette = Palette.DEFAULT
     private var layout: QuadLayout? = null
 
@@ -58,6 +62,17 @@ class LifeCounterView(context: Context) : View(context) {
     private val roundPill = RectF()
 
     private val expireRunnable = Runnable { expirePending() }
+
+    // ゲーム開始（設定画面の「ゲーム開始」）。値・ラウンド・山札・取り消し履歴・リセット待機をすべて初期化する。
+    fun startGame(deckSize: Int) {
+        engine.startGame(deckSize)
+        removeCallbacks(expireRunnable)
+        confirmation = ResetConfirmation()
+        tapInput = TapInput(confirmation)
+        flash = null
+        roundFlash = null
+        invalidate()
+    }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         val l = if (w > 0 && h > 0) QuadLayout(LayoutConfig.forScreen(w, h)) else null
@@ -88,6 +103,11 @@ class LifeCounterView(context: Context) : View(context) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 val index = event.actionIndex
                 val point = Point(event.getX(index).toInt(), event.getY(index).toInt())
+                if (l.settingsHitTest(point)) {
+                    tapInput.cancelAll()
+                    onOpenSettings()
+                    return true
+                }
                 // 中央のラウンド。卓全体の操作なので、プレイヤーのリセット待機には影響させない。
                 val roundAction = l.roundHitTest(point)
                 if (roundAction != null) {
@@ -146,6 +166,7 @@ class LifeCounterView(context: Context) : View(context) {
         confirmation.tick(now)  // 描画が期限切れの待機色を出さないようにする
         for (id in 0 until PLAYER_COUNT) drawPlayer(canvas, l, id, values[id], now)
         drawRound(canvas, l, engine.round(), now)
+        drawSettings(canvas, l.settingsButton())
         if ((flash != null && now - flashStartMs < FLASH_MS) ||
             (roundFlash != null && now - roundFlashStartMs < FLASH_MS)) postInvalidateOnAnimation()
     }
@@ -170,7 +191,102 @@ class LifeCounterView(context: Context) : View(context) {
         drawStepButton(canvas, l.decrementButton(id), plus = false, flashLevel(id, LifeAction.Decrement, now))
         drawReset(canvas, l.resetButton(id), upsideDown, confirmation.isPending(id), flashLevel(id, LifeAction.Reset, now))
         drawText(canvas, l.labelArea(id), "P${id + 1}", upsideDown, labelFace, 0.40f, 0.8f, 0.70f, 0.08f)
-        drawText(canvas, l.numberArea(id), value.toString(), upsideDown, valueFace, 0.86f, 1f, 0.92f, 0f)
+        drawLifeAndDeck(canvas, l.numberArea(id), value, engine.deckOf(id), upsideDown)
+        drawDeck(canvas, l, id, upsideDown, now)
+    }
+
+    // 「ライフ / 山札の残枚数」を1行で描く。区切りの「/」は薄く、残枚数は 1〜6枚で黄色・0枚で赤系。はみ出さない最大の大きさにする。
+    private fun drawLifeAndDeck(canvas: Canvas, r: Rect, life: Int, deck: Int, upsideDown: Boolean) {
+        if (r.width <= 0 || r.height <= 0) return
+        val parts = listOf(
+            Triple(life.toString(), palette.text, 1f),
+            Triple(" / ", palette.text, 0.55f),
+            Triple(deck.toString(), deckColor(deck), 1f),
+        )
+        paint.reset(); paint.isAntiAlias = true
+        paint.typeface = valueFace
+        paint.textAlign = Paint.Align.LEFT
+        paint.textSize = 100f
+        val total100 = parts.sumOf { paint.measureText(it.first).toDouble() }.toFloat()
+        paint.textSize = minOf(r.height * 0.80f, r.width * 0.84f / total100 * 100f)  // 内側の角の歯車と離す
+        val widths = parts.map { paint.measureText(it.first) }
+        val cx = r.x + r.width / 2f
+        val cy = r.y + r.height / 2f
+        val baseline = cy - (paint.fontMetrics.ascent + paint.fontMetrics.descent) / 2f
+        canvas.save()
+        if (upsideDown) canvas.rotate(180f, cx, cy)
+        var x = cx - widths.sum() / 2f
+        for ((i, part) in parts.withIndex()) {
+            paint.color = argb(part.second, part.third)
+            canvas.drawText(part.first, x, baseline, paint)
+            x += widths[i]
+        }
+        canvas.restore()
+    }
+
+    private fun deckColor(count: Int): Int = when (deckLevel(count)) {
+        DeckLevel.Empty -> palette.roundHighlight
+        DeckLevel.Warning -> palette.deckWarning
+        DeckLevel.Normal -> palette.text
+    }
+
+    // 山札の操作の行: [−3][−4][−5][戻す]（本人の視点で左から）。行の背景は少し暗くして区切る。
+    private fun drawDeck(canvas: Canvas, l: QuadLayout, id: Int, upsideDown: Boolean, now: Long) {
+        val row = l.deckRow(id)
+        if (row.width <= 0 || row.height <= 0) return
+        val count = engine.deckOf(id)
+        val inset = row.height * 0.10f
+
+        paint.reset(); paint.isAntiAlias = true
+        paint.color = argb(0x000000, 0.22f)
+        val bg = RectF(row.x + inset, row.y + inset, row.right - inset, row.bottom - inset)
+        canvas.drawRoundRect(bg, bg.height() / 2f, bg.height() / 2f, paint)
+
+        for (action in QuadLayout.DECK_BUTTONS) {
+            val enabled = if (action == LifeAction.DeckUndo) engine.canUndoDeck(id) else count > 0
+            val text = if (action == LifeAction.DeckUndo) "戻す" else "−${action.deckRemoval}"
+            drawDeckButton(canvas, l.deckButton(id, action), text, upsideDown, enabled, flashLevel(id, action, now))
+        }
+    }
+
+    // 押せない（0枚で減らせない・戻す履歴が無い）ときは薄く描く。押せば判定は通るが値は変わらない。
+    private fun drawDeckButton(canvas: Canvas, r: Rect, text: String, upsideDown: Boolean, enabled: Boolean, flashLevel: Float) {
+        if (r.width <= 0 || r.height <= 0) return
+        val inset = minOf(r.width, r.height) * 0.14f
+        val pill = RectF(r.x + inset, r.y + inset, r.right - inset, r.bottom - inset)
+        val radius = minOf(pill.width(), pill.height()) / 2f
+        paint.reset(); paint.isAntiAlias = true
+        paint.color = argb(0xFFFFFF, (if (enabled) 0.20f else 0.08f) + 0.30f * flashLevel)
+        canvas.drawRoundRect(pill, radius, radius, paint)
+        drawText(canvas, r, text, upsideDown, labelFace, 0.40f, if (enabled) 1f else 0.40f, 0.62f, 0f)
+    }
+
+    // 「設定へ」ボタン。歯車アイコン（線で描くので、どの向きから見ても同じ形）。
+    private fun drawSettings(canvas: Canvas, r: Rect) {
+        if (r.width <= 0 || r.height <= 0) return
+        val cx = r.x + r.width / 2f
+        val cy = r.y + r.height / 2f
+        val radius = minOf(r.width, r.height) / 2f
+
+        paint.reset(); paint.isAntiAlias = true
+        paint.color = argb(palette.background, 0.92f)
+        canvas.drawCircle(cx, cy, radius, paint)
+        paint.color = argb(0xFFFFFF, 0.35f)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 2f * dp
+        canvas.drawCircle(cx, cy, radius - dp, paint)
+
+        paint.color = argb(palette.text, 0.9f)
+        paint.strokeWidth = radius * 0.16f
+        canvas.drawCircle(cx, cy, radius * 0.34f, paint)
+        paint.strokeWidth = radius * 0.17f
+        paint.strokeCap = Paint.Cap.BUTT
+        for (i in 0 until 8) {
+            val a = Math.toRadians(i * 45.0)
+            val c = Math.cos(a).toFloat(); val s = Math.sin(a).toFloat()
+            canvas.drawLine(cx + c * radius * 0.40f, cy + s * radius * 0.40f,
+                cx + c * radius * 0.62f, cy + s * radius * 0.62f, paint)
+        }
     }
 
     private fun roundFlashLevel(action: RoundAction, now: Long): Float {

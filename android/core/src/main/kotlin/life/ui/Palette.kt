@@ -11,7 +11,8 @@ data class Palette(
     val resetArmed: Int,       // ダブルタップの1回目を受け付けた状態。受け付けたことを見せる
     val onResetArmed: Int,     // resetArmed 上のアイコン色
     val text: Int,
-    val roundHighlight: Int = 0xFF5A4F, // 6ラウンド目以降のラウンド表記
+    val roundHighlight: Int = 0xFF5A4F, // 6ラウンド目以降のラウンド表記。山札0枚の表示にも使う
+    val deckWarning: Int = 0xFFD23F,    // 山札が残り少ない（1〜6枚）ときの表示（注意色の黄色）
 ) {
     init {
         require(panelLight.size == PLAYER_COUNT && panelDark.size == PLAYER_COUNT)
